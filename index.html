@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <title>Retail POS Camera Scanner</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 18px; min-height: 100vh;
+      background: #f3f4f6; color: #111827;
+      font-family: Arial, sans-serif;
+    }
+    main {
+      width: 100%; max-width: 520px; margin: 0 auto;
+      background: #fff; border-radius: 16px; padding: 18px;
+      box-shadow: 0 4px 20px #00000012;
+    }
+    h1 { margin: 0 0 8px; font-size: 21px; }
+    p { color: #6b7280; line-height: 1.45; font-size: 14px; }
+    #reader { width: 100%; margin: 16px 0; overflow: hidden; }
+    button {
+      width: 100%; border: 0; border-radius: 10px; padding: 14px;
+      margin-top: 10px; background: #2563eb; color: white;
+      font-size: 16px; font-weight: 700;
+    }
+    button.secondary { background: #e5e7eb; color: #111827; }
+    button:disabled { opacity: .5; }
+    #status { margin-top: 14px; min-height: 40px; font-size: 14px; }
+    .error { color: #b91c1c; }
+    .success { color: #047857; }
+    .hint { font-size: 12px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>📷 Retail POS Scanner</h1>
+  <p>Allow camera access, then point the Android rear camera at a product barcode or QR code. The scanned value will be sent back to the POS tab.</p>
+  <div id="reader"></div>
+  <div id="status">Ready. Tap Start Camera.</div>
+  <button id="startButton" type="button">Start Camera</button>
+  <button id="stopButton" class="secondary" type="button" disabled>Stop Camera</button>
+  <p class="hint">Supported: QR Code, CODE128, CODE39, EAN-13, EAN-8, UPC-A, UPC-E and ITF.</p>
+</main>
+
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  let scanner = null;
+  let running = false;
+  let sent = false;
+
+  const statusEl = document.getElementById('status');
+  const startButton = document.getElementById('startButton');
+  const stopButton = document.getElementById('stopButton');
+
+  function status(message, kind) {
+    statusEl.textContent = message;
+    statusEl.className = kind || '';
+  }
+
+  function parentTargetOrigin() {
+    try {
+      return document.referrer ? new URL(document.referrer).origin : '*';
+    } catch (e) {
+      return '*';
+    }
+  }
+
+  async function stopCamera() {
+    try {
+      if (scanner && scanner.isScanning) await scanner.stop();
+      if (scanner) await scanner.clear();
+    } catch (e) {
+      console.warn('Scanner stop issue:', e);
+    }
+    scanner = null;
+    running = false;
+    startButton.disabled = false;
+    stopButton.disabled = true;
+  }
+
+  async function startCamera() {
+    if (running) return;
+
+    if (!window.isSecureContext ||
+        !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      status('Camera API unavailable. Open this page using HTTPS in Chrome.', 'error');
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') {
+      status('Scanner library did not load. Check your internet connection and reload.', 'error');
+      return;
+    }
+
+    sent = false;
+    startButton.disabled = true;
+    status('Requesting rear camera permission...');
+
+    try {
+      scanner = new Html5Qrcode('reader', {
+        verbose: false,
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.ITF
+        ]
+      });
+
+      await scanner.start(
+        { facingMode: 'environment' },
+        {
+          fps: 12,
+          qrbox: { width: 280, height: 150 },
+          aspectRatio: 1.0
+        },
+        async function(decodedText) {
+          if (sent) return;
+          sent = true;
+          const barcode = String(decodedText || '').trim();
+          if (!barcode) {
+            sent = false;
+            return;
+          }
+
+          status('Scanned: ' + barcode + '. Returning to POS...', 'success');
+          await stopCamera();
+
+          if (!window.opener || window.opener.closed) {
+            status('Barcode: ' + barcode + '. POS tab was not found; enter this value manually in POS.', 'error');
+            return;
+          }
+
+          // Parent validates both this page's origin and this exact popup window.
+          window.opener.postMessage(
+            { type: 'RETAIL_POS_BARCODE', barcode: barcode },
+            parentTargetOrigin()
+          );
+
+          setTimeout(function() {
+            window.close();
+          }, 400);
+        },
+        function() {
+          // Per-frame decode misses are normal; keep scanning.
+        }
+      );
+
+      running = true;
+      stopButton.disabled = false;
+      status('Camera active. Point it at a barcode.');
+    } catch (error) {
+      console.error(error);
+      await stopCamera();
+      status('Unable to start camera: ' + (error.message || error) +
+        '. Check Chrome camera permission for this scanner website.', 'error');
+    }
+  }
+
+  startButton.addEventListener('click', startCamera);
+  stopButton.addEventListener('click', async function() {
+    await stopCamera();
+    status('Camera stopped. Tap Start Camera to scan again.');
+  });
+
+  window.addEventListener('beforeunload', function() {
+    if (scanner && scanner.isScanning) scanner.stop();
+  });
+</script>
+</body>
+</html>
